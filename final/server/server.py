@@ -271,39 +271,33 @@ def extract_hidden_message(image_path):
 
         return "".join(message)
 
+def get_LSB(value):
+    return value & 1
+
 def check_steganography(client_socket):
-    msg = f"""
+    send_frame(client_socket, f"""
     Enter the file you want to analyse.
     Files available: {listdir(upload_directory)}
-    """.encode()
-    send_frame(client_socket, msg)
+    """.encode())
     requested_name = recv_frame(client_socket).decode("utf-8").strip()
     filename = Path(requested_name.replace("\\", "/")).name
     image_path = upload_directory / filename
 
-    if image_path.suffix.lower() != ".png":
-        send_frame(client_socket, b"Choose a PNG file from the server's uploads.")
-        return
+    with Image.open(image_path) as image:
+        rgb = image.convert("RGB").tobytes()
 
-    try:
-        message = extract_hidden_message(image_path)
-    except (OSError, ValueError) as error:
-        send_frame(client_socket, f"Could not read PNG: {error}".encode("utf-8"))
-        return
+    out = bytearray()
+    for i in range(0, len(rgb) - 8, 9):
+        group = rgb[i:i + 9]
+        out.append(int("".join(str(get_LSB(v)) for v in group[:8]), 2))
+        if get_LSB(group[8]) == 1:
+            message = out.decode("utf-8")
+            send_frame(client_socket, message.encode("utf-8"))
+            return
+        if len(out) > 100_000:
+            break
 
-    if not message.endswith("The Architect"):
-        send_frame(client_socket, b"No hidden message ending with 'The Architect' was found.")
-        return
-
-    message_path = image_path.with_name(f"{image_path.stem}_message.txt")
-    try:
-        message_path.write_text(message, encoding="utf-8")
-    except OSError as error:
-        send_frame(client_socket, f"Could not export message: {error}".encode("utf-8"))
-        return
-
-    send_frame(client_socket, f"Hidden message exported to {message_path.name}.".encode("utf-8"))
-    logger.info("Extracted hidden message from %s to %s", filename, message_path.name)
+    send_frame(client_socket, b"No terminated hidden message was found.")
 
 
 #

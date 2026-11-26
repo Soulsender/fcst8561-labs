@@ -157,8 +157,6 @@ activemq-data/
 # Environments
 .env
 .envrc
-final/client/client.env
-final/server/server.env
 # .venv
 env/
 venv/

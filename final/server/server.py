@@ -3,8 +3,10 @@ import hmac
 import json
 import logging
 import os
+import sqlite3
 import socket
 import struct
+from contextlib import closing
 from pathlib import Path
 from os import listdir
 from os.path import isfile, join
@@ -19,6 +21,22 @@ from collections import defaultdict
 host = "127.0.0.1"
 port = 4444
 
+password_scrypt_n = 2**14
+password_scrypt_r = 8
+password_scrypt_p = 1
+password_salt_size = 16
+password_hash_size = 32
+
+def hash_password(password, salt):
+    return hashlib.scrypt(
+        password.encode("utf-8"),
+        salt=salt,
+        n=password_scrypt_n,
+        r=password_scrypt_r,
+        p=password_scrypt_p,
+        dklen=password_hash_size,
+    )
+
 # user database
 def load_env_file(env_path):
     for line in env_path.read_text(encoding="utf-8").splitlines():
@@ -29,12 +47,61 @@ def load_env_file(env_path):
         name, value = entry.split("=", 1)
         os.environ[name.strip()] = value.strip().strip("\"'")
 load_env_file(Path(__file__).with_name("server.env"))
-users = {
-    os.environ.get("USERNAME"): {
-        "password_hash": hashlib.sha256(os.environ.get("PASSWORD").encode()).hexdigest(),
-        "totp_secret": os.environ.get("TOTP_SECRET")
-    }
-}
+user_database_path = Path(__file__).with_name("users.sqlite3")
+
+def initialize_user_database():
+    username = os.environ.get("USERNAME")
+    password = os.environ.get("PASSWORD")
+    totp_secret = os.environ.get("TOTP_SECRET")
+    configured_values = (username, password, totp_secret)
+    if any(value is not None for value in configured_values) and any(
+        value is None for value in configured_values
+    ):
+        raise RuntimeError("USERNAME, PASSWORD, and TOTP_SECRET must all be configured together.")
+
+    with closing(sqlite3.connect(user_database_path)) as connection:
+        with connection:
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS users (
+                    username TEXT PRIMARY KEY,
+                    password_salt BLOB NOT NULL,
+                    password_hash BLOB NOT NULL,
+                    totp_secret TEXT NOT NULL
+                )
+            """)
+
+            if username is not None:
+                existing_user = connection.execute(
+                    "SELECT 1 FROM users WHERE username = ?",
+                    (username,),
+                ).fetchone()
+                if existing_user is None:
+                    salt = os.urandom(password_salt_size)
+                    connection.execute(
+                        """
+                        INSERT INTO users (username, password_salt, password_hash, totp_secret)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (username, salt, hash_password(password, salt), totp_secret),
+                    )
+
+            if connection.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None:
+                raise RuntimeError(
+                    "No users are stored. Configure USERNAME, PASSWORD, and TOTP_SECRET to initialize the database."
+                )
+
+def get_user(username):
+    with closing(sqlite3.connect(user_database_path)) as connection:
+        return connection.execute(
+            """
+            SELECT password_salt, password_hash, totp_secret
+            FROM users
+            WHERE username = ?
+            """,
+            (username,),
+        ).fetchone()
+
+initialize_user_database()
 
 # server logging of authentication, errors, and operations
 logging.basicConfig(
@@ -107,14 +174,16 @@ def authenticate(client_socket):
 
     username = parts[1]
     password = parts[2]
-    password_hash = hashlib.sha256(password.encode()).hexdigest()
 
     # lookup username and password
-    if username not in users:
+    user = get_user(username)
+    if user is None:
         send_frame(client_socket, b"ACCESS_DENIED")
         logger.warning("Access denied to user")
         return False
-    if password_hash != users[username]["password_hash"]:
+    password_salt, password_hash, totp_secret = user
+    password_attempt_hash = hash_password(password, password_salt)
+    if not hmac.compare_digest(password_attempt_hash, password_hash):
         send_frame(client_socket, b"ACCESS_DENIED")
         logger.warning("Access denied to user")
         return False
@@ -134,7 +203,7 @@ def authenticate(client_socket):
         logger.error("Invalid OTP request")
         return False
     otp = parts[1]
-    totp = pyotp.TOTP(users[username]["totp_secret"])
+    totp = pyotp.TOTP(totp_secret)
 
     # OTP auth
     if totp.verify(otp):
@@ -245,32 +314,6 @@ def upload(client_socket):
     )
     logger.info(f"Received uploaded file {filename} ({file_size} bytes)")
 
-
-def extract_hidden_message(image_path):
-    with Image.open(image_path) as image:
-        if image.format != "PNG":
-            raise ValueError("Selected image is not a PNG.")
-        rgba_image = image.convert("RGBA")
-        pixels = iter(rgba_image.getdata())
-
-        message = []
-        while True:
-            first_pixel = next(pixels, None)
-            second_pixel = next(pixels, None)
-            if first_pixel is None or second_pixel is None:
-                break
-            bits = "".join(
-                str(channel & 1)
-                for pixel in (first_pixel, second_pixel)
-                for channel in pixel
-            )
-            value = int(bits, 2)
-            if value == 0:
-                break
-            message.append(chr(value))
-
-        return "".join(message)
-
 def get_LSB(value):
     return value & 1
 
@@ -294,9 +337,8 @@ def check_steganography(client_socket):
             message = out.decode("utf-8")
             send_frame(client_socket, message.encode("utf-8"))
             return
-        if len(out) > 100_000:
+        if len(out) > 100000:
             break
-
     send_frame(client_socket, b"No terminated hidden message was found.")
 
 

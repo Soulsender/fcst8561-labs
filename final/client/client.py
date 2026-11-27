@@ -5,21 +5,16 @@ import logging
 import nmap
 import os
 import socket
+import ssl
 import struct
 from pathlib import Path
 from getpass import getpass
 
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
 client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 server_port = 4444
 port_range = "4443-4445"
-nonce_size = 12
-tag_size = 16
-max_frame_size = 64 * 1024 + nonce_size + tag_size
+max_frame_size = 64 * 1024
 frame_header = struct.Struct("!I")
-cipher = None
 max_targets = 256
 allowed_networks = (
     ipaddress.ip_network("10.0.0.0/8"),
@@ -53,18 +48,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-def load_cipher():
-    key_hex = os.environ.get("FCST_AES_KEY")
-    if key_hex is None or len(key_hex) != 64:
-        raise RuntimeError("FCST_AES_KEY must contain a 32-byte key encoded as 64 hex characters.")
-    try:
-        master_key = bytes.fromhex(key_hex)
-    except ValueError as error:
-        raise RuntimeError("FCST_AES_KEY must be hexadecimal.") from error
-
-    return AESGCM(master_key)
-
-
 def recv_exact(sock, size):
     data = bytearray()
     while len(data) < size:
@@ -76,20 +59,16 @@ def recv_exact(sock, size):
 
 
 def send_frame(sock, payload):
-    header = frame_header.pack(len(payload) + nonce_size + tag_size)
-    nonce = os.urandom(nonce_size)
-    ciphertext = cipher.encrypt(nonce, payload, header)
-    sock.sendall(header + nonce + ciphertext)
+    header = frame_header.pack(len(payload))
+    sock.sendall(header + payload)
 
 
 def recv_frame(sock):
     header = recv_exact(sock, frame_header.size)
     frame_size = frame_header.unpack(header)[0]
-    if frame_size < nonce_size + tag_size or frame_size > max_frame_size:
-        raise ValueError("Encrypted frame has an invalid size")
-    nonce = recv_exact(sock, nonce_size)
-    ciphertext = recv_exact(sock, frame_size - nonce_size)
-    return cipher.decrypt(nonce, ciphertext, header)
+    if frame_size > max_frame_size:
+        raise ValueError("Frame has an invalid size")
+    return recv_exact(sock, frame_size)
 
 
 # port scanner
@@ -216,10 +195,15 @@ def check_steganography():
 
 
 try:
+    tls_context = ssl.create_default_context(
+        cafile=str(Path(__file__).with_name("server.crt"))
+    )
+    tls_context.check_hostname = False
+    tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
     host = port_scan()
     if host is not None:
-        cipher = load_cipher()
         client_socket.connect((host, server_port))
+        client_socket = tls_context.wrap_socket(client_socket)
         if authenticate():
             while True:
                 # show the menu
@@ -248,10 +232,10 @@ try:
                     break
 
 # generic conneciton errors
+except ssl.SSLCertVerificationError as error:
+    print(f"TLS certificate verification failed: {error}")
 except (OSError, EOFError) as error:
     print(f"Client connection/input error: {error}")
-except InvalidTag:
-    print("Encrypted data authentication failed; check that FCST_AES_KEY matches the server.")
 except RuntimeError as error:
     print(error)
 except KeyboardInterrupt:

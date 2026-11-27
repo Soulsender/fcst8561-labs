@@ -5,6 +5,7 @@ import logging
 import os
 import sqlite3
 import socket
+import ssl
 import struct
 from contextlib import closing
 from pathlib import Path
@@ -12,8 +13,6 @@ from os import listdir
 from os.path import isfile, join
 
 import pyotp
-from cryptography.exceptions import InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from PIL import Image
 from scapy.all import IP, TCP, UDP, ICMP, rdpcap
 from collections import defaultdict
@@ -114,23 +113,15 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# AESE-GCM encryption
-def load_cipher():
-    key_hex = os.environ.get("FCST_AES_KEY")
-    if key_hex is None or len(key_hex) != 64:
-        raise RuntimeError("FCST_AES_KEY must contain a 32-byte key encoded as 64 hex characters.")
-    try:
-        master_key = bytes.fromhex(key_hex)
-    except ValueError as error:
-        raise RuntimeError("FCST_AES_KEY must be hexadecimal.") from error
-
-    return AESGCM(master_key)
-cipher = load_cipher()
+tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
+tls_context.load_cert_chain(
+    certfile=str(Path(__file__).with_name("server.crt")),
+    keyfile=str(Path(__file__).with_name("server.key")),
+)
 
 # byte frame boundaries
-nonce_size = 12
-tag_size = 16
-max_frame_size = 64 * 1024 + nonce_size + tag_size
+max_frame_size = 64 * 1024
 frame_header = struct.Struct("!I")
 def recv_exact(client_socket, size):
     data = bytearray()
@@ -142,19 +133,15 @@ def recv_exact(client_socket, size):
     return bytes(data)
 
 def send_frame(client_socket, payload):
-    header = frame_header.pack(len(payload) + nonce_size + tag_size)
-    nonce = os.urandom(nonce_size)
-    ciphertext = cipher.encrypt(nonce, payload, header)
-    client_socket.sendall(header + nonce + ciphertext)
+    header = frame_header.pack(len(payload))
+    client_socket.sendall(header + payload)
 
 def recv_frame(client_socket):
     header = recv_exact(client_socket, frame_header.size)
     frame_size = frame_header.unpack(header)[0]
-    if frame_size < nonce_size + tag_size or frame_size > max_frame_size:
-        raise ValueError("Encrypted frame has an invalid size")
-    nonce = recv_exact(client_socket, nonce_size)
-    ciphertext = recv_exact(client_socket, frame_size - nonce_size)
-    return cipher.decrypt(nonce, ciphertext, header)
+    if frame_size > max_frame_size:
+        raise ValueError("Frame has an invalid size")
+    return recv_exact(client_socket, frame_size)
 
 
 # authentication process
@@ -293,7 +280,7 @@ def upload(client_socket):
                 checksum.update(chunk)
                 remaining -= len(chunk)
         received_checksum = recv_frame(client_socket)
-    except (ConnectionError, InvalidTag, ValueError):
+    except (ConnectionError, ValueError):
         if file_created:
             destination.unlink(missing_ok=True)
         raise
@@ -363,10 +350,17 @@ server_running = True
 try:
     while server_running:
         try:
-            client_socket, address = server_socket.accept()
+            raw_client_socket, address = server_socket.accept()
         except OSError as error:
             logger.error("Could not accept client connection")
             break
+
+        try:
+            client_socket = tls_context.wrap_socket(raw_client_socket, server_side=True)
+        except OSError as error:
+            logger.warning("TLS handshake failed for %s: %s", address, error)
+            raw_client_socket.close()
+            continue
 
         logger.info(f"Client connected from {address}")
 

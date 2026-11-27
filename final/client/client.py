@@ -3,7 +3,6 @@ import ipaddress
 import json
 import logging
 import nmap
-import os
 import socket
 import ssl
 import struct
@@ -22,19 +21,6 @@ allowed_networks = (
     ipaddress.ip_network("192.168.0.0/16"),
     ipaddress.ip_network("127.0.0.0/8"),
 )
-
-
-def load_env_file(env_path):
-    for line in env_path.read_text(encoding="utf-8").splitlines():
-        entry = line.strip()
-        if not entry or entry.startswith("#"):
-            continue
-
-        name, value = entry.split("=", 1)
-        os.environ[name.strip()] = value.strip().strip("\"'")
-
-
-load_env_file(Path(__file__).with_name("client.env"))
 
 
 # nmap logging

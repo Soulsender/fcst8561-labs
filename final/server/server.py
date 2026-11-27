@@ -2,7 +2,6 @@ import hashlib
 import hmac
 import json
 import logging
-import os
 import sqlite3
 import socket
 import ssl
@@ -23,7 +22,6 @@ port = 4444
 password_scrypt_n = 2**14
 password_scrypt_r = 8
 password_scrypt_p = 1
-password_salt_size = 16
 password_hash_size = 32
 
 def hash_password(password, salt):
@@ -37,57 +35,23 @@ def hash_password(password, salt):
     )
 
 # user database
-def load_env_file(env_path):
-    for line in env_path.read_text(encoding="utf-8").splitlines():
-        entry = line.strip()
-        if not entry or entry.startswith("#"):
-            continue
-
-        name, value = entry.split("=", 1)
-        os.environ[name.strip()] = value.strip().strip("\"'")
-load_env_file(Path(__file__).with_name("server.env"))
 user_database_path = Path(__file__).with_name("users.sqlite3")
 
 def initialize_user_database():
-    username = os.environ.get("USERNAME")
-    password = os.environ.get("PASSWORD")
-    totp_secret = os.environ.get("TOTP_SECRET")
-    configured_values = (username, password, totp_secret)
-    if any(value is not None for value in configured_values) and any(
-        value is None for value in configured_values
-    ):
-        raise RuntimeError("USERNAME, PASSWORD, and TOTP_SECRET must all be configured together.")
-
     with closing(sqlite3.connect(user_database_path)) as connection:
-        with connection:
-            connection.execute("""
-                CREATE TABLE IF NOT EXISTS users (
-                    username TEXT PRIMARY KEY,
-                    password_salt BLOB NOT NULL,
-                    password_hash BLOB NOT NULL,
-                    totp_secret TEXT NOT NULL
-                )
-            """)
-
-            if username is not None:
-                existing_user = connection.execute(
-                    "SELECT 1 FROM users WHERE username = ?",
-                    (username,),
-                ).fetchone()
-                if existing_user is None:
-                    salt = os.urandom(password_salt_size)
-                    connection.execute(
-                        """
-                        INSERT INTO users (username, password_salt, password_hash, totp_secret)
-                        VALUES (?, ?, ?, ?)
-                        """,
-                        (username, salt, hash_password(password, salt), totp_secret),
-                    )
-
-            if connection.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None:
-                raise RuntimeError(
-                    "No users are stored. Configure USERNAME, PASSWORD, and TOTP_SECRET to initialize the database."
-                )
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                username TEXT PRIMARY KEY,
+                password_salt BLOB NOT NULL,
+                password_hash BLOB NOT NULL,
+                totp_secret TEXT NOT NULL
+            )
+        """)
+        connection.commit()
+        if connection.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None:
+            raise RuntimeError(
+                "No users are stored in the SQLite database. Populate it before starting the server."
+            )
 
 def get_user(username):
     with closing(sqlite3.connect(user_database_path)) as connection:
@@ -113,6 +77,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# tls setup
 tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
 tls_context.load_cert_chain(
@@ -131,11 +96,9 @@ def recv_exact(client_socket, size):
             raise ConnectionError("Client disconnected while receiving data")
         data.extend(chunk)
     return bytes(data)
-
 def send_frame(client_socket, payload):
     header = frame_header.pack(len(payload))
     client_socket.sendall(header + payload)
-
 def recv_frame(client_socket):
     header = recv_exact(client_socket, frame_header.size)
     frame_size = frame_header.unpack(header)[0]

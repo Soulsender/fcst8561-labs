@@ -157,6 +157,7 @@ activemq-data/
 # Environments
 .env
 .envrc
+final/server/users.sqlite3*
 final/server/server.key
 # .venv
 env/

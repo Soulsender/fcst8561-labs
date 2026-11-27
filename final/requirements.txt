@@ -1,0 +1,9 @@
+Pillow
+pyotp
+python-nmap
+scapy
+sqlite3
+hashlib
+logging
+hmac
+getpass

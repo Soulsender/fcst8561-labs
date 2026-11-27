@@ -9,11 +9,15 @@ openssl req -x509 -newkey rsa:3072 -nodes \
 -subj "/CN=FCST8561 Server" \
 -addext "basicConstraints=critical,CA:TRUE"
 ```
-
 Be sure to copy the `server.crt` certificate to the client.
 
 ### User database
 - `username`
-- `password_salt`: 16-bytes
-- `password_hash`: 32-bytes, `hashlib.scrypt` (`n=16384`, `r=8`, `p=1`)
+- `password_salt`
+- `password_hash`
 - `totp_secret`
+
+### Login
+- Username: `user`
+- Password: `password`
+- TOTP: `PQE6UTKFIXGA`

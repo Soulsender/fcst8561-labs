@@ -9,9 +9,11 @@ from PIL import Image
 from scapy.all import IP, TCP, UDP, ICMP, rdpcap
 from collections import defaultdict
 
+# configuration for the server
 host = "127.0.0.1"
 port = 4444
 
+# password hashing using scrypt
 password_scrypt_n = 2**14
 password_scrypt_r = 8
 password_scrypt_p = 1
@@ -32,6 +34,7 @@ user_database_path = Path(__file__).with_name("users.sqlite3")
 if not user_database_path.is_file():
     raise RuntimeError(f"Required user database not found: {user_database_path}")
 
+# get user
 def get_user(username):
     with closing(sqlite3.connect(user_database_path)) as connection:
         return connection.execute(
@@ -63,7 +66,7 @@ tls_context.load_cert_chain(
 )
 
 # byte frame boundaries
-max_frame_size = 64 * 1024
+max_frame_size = 65536
 frame_header = struct.Struct("!I")
 def recv_exact(client_socket, size):
     data = bytearray()
@@ -263,6 +266,10 @@ def check_steganography(client_socket):
         if get_LSB(group[8]) == 1:
             message = out.decode("utf-8")
             send_frame(client_socket, message.encode("utf-8"))
+            manifesto_path = Path(__file__).with_name("architect_manifesto.txt")
+            with manifesto_path.open("w", encoding="utf-8") as f:
+                f.write(message)
+
             return
         if len(out) > 100000:
             break
@@ -298,7 +305,7 @@ try:
         try:
             client_socket = tls_context.wrap_socket(raw_client_socket, server_side=True)
         except OSError as error:
-            logger.warning("TLS handshake failed for %s: %s", address, error)
+            logger.warning(f"TLS handshake failed for {address} {error}")
             raw_client_socket.close()
             continue
 

@@ -1,4 +1,4 @@
-import hashlib, ipaddress, json, logging, socket, ssl, struct
+import hashlib, ipaddress, json, logging, socket, ssl, struct, sys
 from getpass import getpass
 from pathlib import Path
 
@@ -6,16 +6,8 @@ import nmap
 
 client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 server_port = 4444
-port_range = "4443-4445"
 max_frame_size = 64 * 1024
 frame_header = struct.Struct("!I")
-max_targets = 256
-allowed_networks = (
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("127.0.0.0/8"),
-)
 
 
 # nmap logging
@@ -54,10 +46,15 @@ def recv_frame(sock):
 
 # port scanner
 def port_scan():
-    print("Enter a private IPv4 network to scan (ex. 192.168.0.0/24)")
+    print("Enter a private IPv4 network to scan (ex. 192.168.0.0/24) or a single IP address (ex. 192.168.2.44)")
     target = input("> ").strip()
+    print("Enter a port range (ex. 20-80)")
+    port_range = input("> ").strip()
     if not target:
         print("A target is required")
+        return
+    if not port_range:
+        print("A port range is required")
         return
 
     try:
@@ -89,6 +86,7 @@ def port_scan():
 
     if server_host is None:
         print(f"No server found on port {server_port} in {network}.")
+        sys.exit(1)
     else:
         print(f"The forensic server was located at {server_host}:{server_port}")
     return server_host

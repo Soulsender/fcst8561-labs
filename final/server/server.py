@@ -1,11 +1,4 @@
-import hashlib
-import hmac
-import json
-import logging
-import sqlite3
-import socket
-import ssl
-import struct
+import hashlib, hmac, json, logging, sqlite3, socket, ssl, struct
 from contextlib import closing
 from pathlib import Path
 from os import listdir
@@ -36,22 +29,8 @@ def hash_password(password, salt):
 
 # user database
 user_database_path = Path(__file__).with_name("users.sqlite3")
-
-def initialize_user_database():
-    with closing(sqlite3.connect(user_database_path)) as connection:
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS users (
-                username TEXT PRIMARY KEY,
-                password_salt BLOB NOT NULL,
-                password_hash BLOB NOT NULL,
-                totp_secret TEXT NOT NULL
-            )
-        """)
-        connection.commit()
-        if connection.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None:
-            raise RuntimeError(
-                "No users are stored in the SQLite database. Populate it before starting the server."
-            )
+if not user_database_path.is_file():
+    raise RuntimeError(f"Required user database not found: {user_database_path}")
 
 def get_user(username):
     with closing(sqlite3.connect(user_database_path)) as connection:
@@ -63,8 +42,6 @@ def get_user(username):
             """,
             (username,),
         ).fetchone()
-
-initialize_user_database()
 
 # server logging of authentication, errors, and operations
 logging.basicConfig(

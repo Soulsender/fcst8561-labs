@@ -1,13 +1,8 @@
-import hashlib
-import ipaddress
-import json
-import logging
-import nmap
-import socket
-import ssl
-import struct
-from pathlib import Path
+import hashlib, ipaddress, json, logging, socket, ssl, struct
 from getpass import getpass
+from pathlib import Path
+
+import nmap
 
 client_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 server_port = 4444
